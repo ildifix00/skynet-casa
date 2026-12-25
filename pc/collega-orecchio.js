@@ -1,0 +1,6 @@
+// Fa usare l'orecchio combinato a Skynet PC. Con "node collega-orecchio.js originale" rimette solo Whisper.
+const {api,ws,sleep}=require('./ha.js');const orig=process.argv[2]=='originale';(async()=>{const w=await ws();
+const trova=async()=>(await w.call({type:'config/entity_registry/list'})).result.find(x=>x.platform=='wyoming'&&x.entity_id.startsWith('stt.')&&/orecchio/.test(x.entity_id+x.original_name))?.entity_id;
+let e=await trova();if(!e&&!orig){const f=await api('POST','/api/config/config_entries/flow',{handler:'wyoming'});const r=await api('POST','/api/config/config_entries/flow/'+f.j.flow_id,{host:'127.0.0.1',port:10301});console.log('aggiunta',r.j.type,JSON.stringify(r.j.errors||r.j.title));for(let i=0;i<10&&!e;i++){await sleep(1000);e=await trova()}}
+if(!e&&!orig)throw Error('orecchio non trovato');console.log(e);
+for(const {id,...c} of (await w.call({type:'assist_pipeline/pipeline/list'})).result.pipelines)if(c.name=='Skynet PC'){const u=await w.call({type:'assist_pipeline/pipeline/update',pipeline_id:id,...c,stt_engine:orig?'stt.faster_whisper':e,stt_language:'it'});console.log(c.name,u.success?u.result.stt_engine:JSON.stringify(u.error))}w.close()})().catch(e=>{console.log('errore',e.message);process.exit(1)});

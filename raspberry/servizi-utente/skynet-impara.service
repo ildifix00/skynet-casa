@@ -1,0 +1,9 @@
+[Unit]
+Description=Skynet impara: memoria, automazioni a voce e abitudini
+[Service]
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/skynet-chiosco/impara/impara.py
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=default.target

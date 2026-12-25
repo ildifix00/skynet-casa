@@ -1,0 +1,13 @@
+[Unit]
+Description=Skynet: bentornato quando il telefono rientra e si avvicina
+After=bluetooth.service docker.service network-online.target
+[Service]
+User=@@UTENTE_PI@@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/@@UTENTE_PI@@/skynet-chiosco/bentornato/bentornato.py
+Restart=always
+RestartSec=15
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target

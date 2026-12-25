@@ -1,0 +1,12 @@
+[Unit]
+Description=Voce di Skynet (Piper con effetti)
+After=network-online.target docker.service
+[Service]
+User=@@UTENTE_PI@@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/@@UTENTE_PI@@/skynet-chiosco/voce/venv/bin/python /home/@@UTENTE_PI@@/skynet-chiosco/voce/voce.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target

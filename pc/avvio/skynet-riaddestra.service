@@ -1,0 +1,9 @@
+[Unit]
+Description=Skynet: frasi vocali complete dopo l'accensione
+Wants=docker.service
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/@@UTENTE_PI@@/skynet-chiosco/avvio/riaddestra.py
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Skynet: copia il backup di Home Assistant sul disco da 1 TB
+RequiresMountsFor=/mnt/foto
+[Service]
+Type=oneshot
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/skynet-backup-copia

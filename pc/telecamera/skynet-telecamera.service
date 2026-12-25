@@ -1,0 +1,17 @@
+[Unit]
+Description=Skynet: movimento delle telecamere in rete locale
+After=network-online.target docker.service
+[Service]
+User=@@UTENTE_PI@@
+LoadCredential=ha:/home/@@UTENTE_PI@@/homeassistant/.storage/core.config_entries
+Environment=PYTHONUNBUFFERED=1
+RuntimeDirectory=skynet-telecamera
+RuntimeDirectoryMode=0700
+ExecStart=/home/@@UTENTE_PI@@/skynet-chiosco/telecamera/lib/bin/python /home/@@UTENTE_PI@@/skynet-chiosco/telecamera/muovi.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

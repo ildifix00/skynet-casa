@@ -1,0 +1,9 @@
+[Unit]
+Description=Skynet ordina le foto di PhotoPrism in album
+[Service]
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/skynet-chiosco/foto/ordina.py
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=default.target

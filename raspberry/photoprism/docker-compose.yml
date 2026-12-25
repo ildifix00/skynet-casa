@@ -1,0 +1,26 @@
+version: '3.7'
+
+services:
+  photoprism:
+    image: photoprism/photoprism:latest
+    ports:
+      - "2342:2342"
+    environment:
+      PHOTOPRISM_ADMIN_PASSWORD: "${PHOTOPRISM_ADMIN_PASSWORD}"
+      PHOTOPRISM_DATABASE_DRIVER: "sqlite"
+      PHOTOPRISM_ORIGINALS_LIMIT: "10000"  # MB per file
+      PHOTOPRISM_WORKERS: "1"  # con 4 GB, piu conversioni RAW insieme possono esaurire la memoria
+    volumes:
+      - type: bind
+        source: /mnt/foto/originals
+        target: /photoprism/originals
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/foto/storage
+        target: /photoprism/storage
+        bind:
+          create_host_path: false
+    restart: always
+    oom_score_adj: 800  # se la memoria finisce si ferma PhotoPrism, non lo schermo
+

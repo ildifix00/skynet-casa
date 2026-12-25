@@ -1,0 +1,15 @@
+[Unit]
+Description=Ricerca Spotify per Skynet
+After=network-online.target docker.service
+[Service]
+User=@@UTENTE_PI@@
+LoadCredential=spotify:/home/@@UTENTE_PI@@/homeassistant/.storage/application_credentials
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/@@UTENTE_PI@@/skynet-chiosco/spotify/cerca.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

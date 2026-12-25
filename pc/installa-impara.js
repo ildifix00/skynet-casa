@@ -1,0 +1,27 @@
+// Skynet impara: memoria, automazioni chieste a voce e abitudini. Il lavoro lo fa impara/impara.py sul Raspberry.
+const {api,ws}=require('./ha.js');
+const chiedi=dati=>[{variables:{rid:"{{ 'i' ~ (now().timestamp()*1000)|int ~ '_' ~ range(1000,9999)|random }}"}},{event:'skynet_impara',event_data:{id:'{{ rid }}',...dati}},
+ {wait_for_trigger:[{trigger:'event',event_type:'skynet_impara_risposta',event_data:{id:'{{ rid }}'}}],timeout:{seconds:15},continue_on_timeout:true},
+ {variables:{risposta:"{{ {'risultato': wait.trigger.event.data.testo if wait.trigger is not none else 'La memoria non risponde. Riprova tra poco.'} }}"}},{stop:'ok',response_variable:'risposta'}];
+const v=n=>`{{ ${n}|default('',true) }}`,scelta=(name,description,options,required)=>({name,description,...(required?{required}:{}),selector:{select:{options}}}),testo=(name,description)=>({name,description,selector:{text:{}}});
+const S={
+skynet_memoria:{alias:'Skynet memoria',mode:'queued',description:"Quello che hai imparato sull'utente, per sempre. 'aggiungi' salva un fatto duraturo o una preferenza (es. \"il suo caffè preferito è amaro\"); 'dimentica' ne toglie uno; 'elenco' li dice. Mai password o codici. Per cose da fare o avvisi a un'ora usa i promemoria.",
+ fields:{azione:scelta('Azione','aggiungi, dimentica oppure elenco.',['aggiungi','dimentica','elenco'],true),testo:testo('Testo','Una frase breve e completa. Non serve per elenco.')},sequence:chiedi({azione:"{{ azione if azione in ['aggiungi','dimentica','elenco'] else 'errore' }}",testo:v('testo')})},
+skynet_automazione:{alias:'Skynet automazione',mode:'queued',description:"Prepara un'automazione che accende o spegne da sola un dispositivo a un'ora, all'alba o al tramonto (crea), elenca quelle create a voce (elenco) o ne prepara l'eliminazione (elimina). Non esegue: serve la conferma dell'utente. Riferisci il risultato parola per parola. Non usarla per accendere o spegnere adesso.",
+ fields:{operazione:scelta('Operazione','crea, elenco oppure elimina.',['crea','elenco','elimina'],true),dispositivo:scelta('Dispositivo','Quello nominato dall\'utente.',['stampante','camera','salottino','corridoio','presa','channel 1','channel 2']),stato:scelta('Stato','on per accendere, off per spegnere.',['on','off']),
+ quando:testo('Quando','Ora in formato 24 ore come 22:30 ("le dieci di sera" è 22:00), oppure alba o tramonto. Vuoto se l\'utente non l\'ha detta.'),giorni:testo('Giorni','tutti se dice ogni giorno, ogni sera o sempre; feriali; weekend; i nomi dei giorni; domani. Se non dice ogni quanto: una volta.')},
+ sequence:chiedi({azione:'automazione',operazione:v('operazione'),dispositivo:v('dispositivo'),stato:"{{ {'True':'on','False':'off'}.get(stato|default('')|string, stato|default('')|string) }}",quando:"o {{ quando|default('',true) }}",giorni:v('giorni'),testo:''})},
+// non esposto: il modello non può confermare al posto dell'utente
+skynet_impara_decidi:{alias:'Skynet impara conferma',mode:'queued',description:"Interno: conferma e annulla detti dall'utente, e frasi dirette.",sequence:chiedi({azione:v('fase'),operazione:v('operazione'),testo:v('testo')})}};
+const F={aggiungi:['ricordati che {testo}','ricorda che {testo}','impara che {testo}','tieni a mente che {testo}','devi sapere che {testo}'],intendo:['quando dico {a} intendo {b}','se dico {a} intendo {b}'],
+ dimentica:['dimentica {testo}','dimentica che {testo}','dimenticati di {testo}','dimenticati che {testo}'],
+ elenco:['cosa hai imparato','che cosa hai imparato','cosa sai di me','cosa ti ricordi','cosa ricordi di me'],
+ abitudini:['che abitudini hai notato','quali abitudini hai notato','hai notato abitudini','che abitudini ho'],
+ 'automazione elenco':['che automazioni ho','che automazioni hai creato','quali automazioni ci sono','elenco automazioni'],
+ 'automazione elimina':['elimina l\'automazione {testo}','cancella l\'automazione {testo}','togli l\'automazione {testo}']};
+const auto={alias:'Skynet impara a voce',description:'Creata da Claude Code. Memoria, abitudini ed elenco delle automazioni senza passare dal modello.',mode:'queued',conditions:[],triggers:Object.entries(F).map(([id,command])=>({trigger:'conversation',id,command})),
+ actions:[{variables:{p:"{{ (trigger.id ~ ' ').split(' ') }}",t:"{% if trigger.id == 'intendo' %}quando dice {{ trigger.slots.a }} intende {{ trigger.slots.b }}{% else %}{{ trigger.slots.testo|default('') }}{% endif %}"}},
+ {action:'script.skynet_impara_decidi',data:{fase:"{{ 'aggiungi' if p[0] == 'intendo' else p[0] }}",operazione:'{{ p[1] }}',testo:'{{ t|trim }}'},response_variable:'r'},{set_conversation_response:"{{ r.risultato|default('Non ci sono riuscita.') }}"}]};
+(async()=>{for(const [p,x] of [...Object.entries(S).map(([k,x])=>['script/config/'+k,x]),['automation/config/skynet_impara_voce',auto]]){const r=await api('POST','/api/config/'+p,x);console.log(p,r.c,r.c==200?'':JSON.stringify(r.j).slice(0,400));if(r.c!=200)process.exit(1)}
+const w=await ws();for(const [ids,si] of [[['script.skynet_memoria','script.skynet_automazione'],true],[['script.skynet_impara_decidi'],false]])await w.call({type:'homeassistant/expose_entity',assistants:['conversation'],entity_ids:ids,should_expose:si});
+const e=(await w.call({type:'homeassistant/expose_entity/list'})).result.exposed_entities;console.log('decidi esposto al modello:',!!e['script.skynet_impara_decidi']?.conversation);w.close()})().catch(e=>{console.log('errore',e.message);process.exitCode=1});

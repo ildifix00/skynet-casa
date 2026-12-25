@@ -1,0 +1,9 @@
+[Unit]
+Description=Schermo di Skynet (grafica Mark II e accensione automatica)
+[Service]
+Environment=WAYLAND_DISPLAY=wayland-0 PYTHONUNBUFFERED=1 SKYNET_RIPOSO=45
+ExecStart=/usr/bin/python3 %h/skynet-chiosco/schermo/server.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target

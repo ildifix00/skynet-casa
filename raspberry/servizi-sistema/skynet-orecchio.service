@@ -1,0 +1,12 @@
+[Unit]
+Description=Orecchio di Skynet (comandi dal Raspberry, domande dal PC)
+After=network-online.target docker.service
+[Service]
+User=@@UTENTE_PI@@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/@@UTENTE_PI@@/skynet-chiosco/voce/venv/bin/python /home/@@UTENTE_PI@@/skynet-chiosco/orecchio/orecchio.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
