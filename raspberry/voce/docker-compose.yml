@@ -19,11 +19,14 @@ services:
       - --hass-token
       - ${HASS_TOKEN:?manca HASS_TOKEN nel file .env}
       - --retrain-on-start
+      - --custom-sentences-dir
+      - /frasi
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./stp/models:/models
       - ./stp/train:/train
+      - ./frasi:/frasi:ro
     ports:
       - "127.0.0.1:10300:10300"
     restart: unless-stopped

@@ -1,17 +1,17 @@
-// Accende e spegne UN dispositivo alla volta, sempre indicato per nome. Con HassTurnOn senza nome il modello può accendere tutte le prese di casa:
+// Accende e spegne UN dispositivo alla volta, sempre indicato per nome. Il 2026-12-25 il modello, con HassTurnOn senza nome, ha acceso tutte le prese di casa:
 // per questo le prese non sono più esposte all'assistente e si comandano solo da qui.
 const {api,ws}=require('./ha.js');
 const luce=(...z)=>z.flatMap(([n,di])=>['luce '+n,'luci '+n,'luce '+di,'luci '+di]);
 const D={
 stampante:['switch.ciabatta_interruttore_3','la stampante 3D','a',['stampante','stampante 3d','stampante tre d','stampante 3 d']],
-camera:['switch.camera','la luce della camera','a',luce(['camera','della camera'],['camera da letto','della camera da letto'])],
-salottino:['switch.salottino_ufficio','la luce del salottino','a',['salottino ufficio','salottino',...luce(['salottino','del salottino'],['salotto','del salotto'],['ufficio',"dell'ufficio"],['salottino ufficio','del salottino ufficio'])]],
-corridoio:['light.luci_corridoio','le luci del corridoio','e',['corridoio',...luce(['corridoio','del corridoio'],['scala','della scala'],['scale','delle scale'])]],
+camera:['switch.camera','la luce della camera','a',['camera','camera da letto',...luce(['camera','della camera'],['camera da letto','della camera da letto'])]],
+salottino:['switch.salottino_ufficio','la luce del salottino','a',['salottino ufficio','salottino','salotto','ufficio',...luce(['salottino','del salottino'],['salotto','del salotto'],['ufficio',"dell'ufficio"],['salottino ufficio','del salottino ufficio'])]],
+corridoio:['light.luci_corridoio','le luci del corridoio','e',['corridoio','scala','scale',...luce(['corridoio','del corridoio'],['scala','della scala'],['scale','delle scale'])]],
 presa:['switch.sonoff_s60zbtpf','la presa','a',['presa','presa del salone','presa salone']],
 'channel 1':['switch.ciabatta_interruttore','Channel 1','o',['channel 1','channel uno','canale 1','canale uno']],
 'channel 2':['switch.ciabatta_interruttore_2','Channel 2','o',['channel 2','channel due','canale 2','canale due']]};
 const LUCI=['camera','salottino','corridoio'],PRESE=Object.values(D).map(x=>x[0]).filter(e=>e.startsWith('switch.'));
-const V={on:['accendi','accendimi','accenni','accende','attiva'],off:['spegni','spegnimi','spegne','disattiva']},art=n=>/^luci/.test(n)?['','le ']:/^(corridoio|salottino|c[ha]a?n)/.test(n)?['','il ']:['','la '];
+const V={on:['accendi','accendimi','accenni','accende','attiva'],off:['spegni','spegnimi','spegne','disattiva']},art=n=>/^(luci|scale$)/.test(n)?['','le ']:n=='ufficio'?['',"l'"]:/^(corridoio|salottino|salotto|c[ha]a?n)/.test(n)?['','il ']:['','la '];
 const triggers=[];for(const [k,[, , ,nomi]] of Object.entries(D))for(const [s,vv] of Object.entries(V))triggers.push({trigger:'conversation',id:s+'|'+k,command:vv.flatMap(v=>nomi.flatMap(n=>art(n).map(a=>`${v} ${a}${n}`)))});
 triggers.push({trigger:'conversation',id:'off|luci',command:['spegni le luci','spegni tutte le luci','spegni luci']},{trigger:'conversation',id:'on|luci',command:['accendi tutte le luci']});
 // luminosità senza modello: {n} per il PC (Whisper), le percentuali scritte per il Raspberry (Speech-to-Phrase non riconosce valori liberi)
@@ -33,7 +33,7 @@ actions:[{variables:{s:"{{ trigger.id.split('|')[0] }}",d:"{{ trigger.id.split('
  {if:[{condition:'template',value_template:"{{ not e.startswith('light.') }}"}],then:[{set_conversation_response:"{{ n[0]|upper ~ n[1:] }} non si può regolare: si può solo accendere o spegnere."},{stop:'ok'}]},
  {action:'light.turn_on',target:{entity_id:'{{ e }}'},data:{brightness_pct:'{{ p|int }}'}},{set_conversation_response:"Ho messo {{ n }} al {{ p }} per cento."},{stop:'ok'}]},{if:[{condition:'template',value_template:"{{ d == 'luci' }}"}],
 then:[{action:"homeassistant.turn_{{ s }}",target:{entity_id:LUCI.map(k=>D[k][0])}},{set_conversation_response:"{{ 'Ho acceso' if s == 'on' else 'Ho spento' }} tutte le luci."}],
-else:[{action:'script.skynet_accendi',data:{dispositivo:'{{ d }}',stato:"{{ s }}"},response_variable:'r'},{set_conversation_response:"{{ r.risultato|default('Non ci sono riuscita.') }}"}]}]};
+else:[{action:'script.skynet_accendi',data:{dispositivo:'{{ d }}',stato:"{{ s }}"},response_variable:'r'},{set_conversation_response:"{% set x = r.risultato|default('Non ci sono riuscita.') %}{% if x.startswith('Ho acceso') or x.startswith('Ho spento') %}{% set m = 'h' ~ x[1:] %}{{ [x, 'Ecco, ' ~ m, 'Fatto, ' ~ m, 'Va bene, ' ~ m, 'Certo, ' ~ m]|random }}{% else %}{{ x }}{% endif %}"}]}]};
 (async()=>{for(const [p,x] of [['script/config/skynet_accendi',script],['automation/config/skynet_accendi_voce',auto]]){const r=await api('POST','/api/config/'+p,x);console.log(p,r.c,r.c==200?'':JSON.stringify(r.j).slice(0,400));if(r.c!=200)process.exit(1)}
 console.log(triggers.flatMap(t=>t.command).length,'frasi');const w=await ws();const espo=(ids,si)=>w.call({type:'homeassistant/expose_entity',assistants:['conversation'],entity_ids:ids,should_expose:si});
 await espo(['script.skynet_accendi'],true);const ex=(await w.call({type:'homeassistant/expose_entity/list'})).result.exposed_entities;

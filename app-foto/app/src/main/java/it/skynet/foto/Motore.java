@@ -50,6 +50,17 @@ class Motore {
         if (da.isEmpty()) return "Tutto al sicuro";
         stato = "Collegamento…"; Rete r = Rete.trova(c, d.indirizzo(), d.vpn(), d.utente(), d.password());
         String disp = Rete.pulito(d.dispositivo()); Set<String> create = new HashSet<>(); int n = 0, saltati = 0;
+        // Prima si guarda che cosa c'è già sul server, anche se l'ha caricato un altro dispositivo: si mandano solo i mancanti.
+        List<String> dispositivi = new ArrayList<>(); dispositivi.add(disp); for (Rete.Voce v : r.elenco()) if (v.cartella && !v.nome.equals(disp)) dispositivi.add(v.nome);
+        Map<String, Map<Long, List<String[]>>> presenti = new HashMap<>(); List<Galleria.Pezzo> mancanti = new ArrayList<>();
+        for (Galleria.Pezzo x : da) {
+            if (ferma.get()) throw new Rete.Fermato();
+            if ((no = attesa(c, d)) != null) return no;
+            stato = "Controllo " + ++n + " di " + da.size(); String cart = cartelle.get(x.album);
+            Map<Long, List<String[]>> m = presenti.get(cart); if (m == null) presenti.put(cart, m = presenti(r, dispositivi, cart));
+            if (giaPresente(c, r, x, disp, m.get(x.peso))) { d.fatto(x); giri++; } else mancanti.add(x);
+        }
+        da = mancanti; n = 0;
         for (Galleria.Pezzo x : da) {
             if (ferma.get()) throw new Rete.Fermato();
             if (!d.scelti().contains(x.album)) continue;         // album spento mentre caricava
@@ -61,9 +72,34 @@ class Motore {
         }
         return saltati == 0 ? "Tutto al sicuro" : saltati + (saltati == 1 ? " file non leggibile: riprovo più tardi" : " file non leggibili: riprovo più tardi");
     }
+    /** File già sul server in quell'album, di tutti i dispositivi, raggruppati per peso. Solo lo stesso album: così la foto resta anche nell'album giusto di PhotoPrism. */
+    private static Map<Long, List<String[]>> presenti(Rete r, List<String> dispositivi, String cart) throws IOException {
+        Map<Long, List<String[]>> m = new HashMap<>();
+        for (String k : dispositivi) for (Rete.Voce v : r.elenco(k, cart)) if (!v.cartella && v.peso > 0) m.computeIfAbsent(v.peso, z -> new ArrayList<>()).add(new String[]{k, cart, v.nome});
+        return m;
+    }
+    /** Stesso nome e peso nella cartella di questo dispositivo, oppure stesso peso e stesso contenuto all'inizio e alla fine. */
+    private static boolean giaPresente(Context c, Rete r, Galleria.Pezzo x, String disp, List<String[]> uguali) throws IOException {
+        if (uguali == null) return false;
+        String nome = Rete.nomeFile(x.nome); for (String[] f : uguali) if (f[0].equals(disp) && f[2].equals(nome)) return true;
+        int q = (int) Math.min(x.peso, 65536); byte[] testa, coda;
+        try (AssetFileDescriptor a = c.getContentResolver().openAssetFileDescriptor(originale(c, x), "r")) {
+            if (a == null || a.getLength() != x.peso) return false;
+            java.nio.channels.FileChannel k = new FileInputStream(a.getFileDescriptor()).getChannel();
+            testa = leggi(k, a.getStartOffset(), q); coda = leggi(k, a.getStartOffset() + x.peso - q, q);
+        } catch (IOException | RuntimeException e) { return false; }
+        for (String[] f : uguali) if (Arrays.equals(testa, r.parte(0, q, f)) && Arrays.equals(coda, r.parte(x.peso - q, q, f))) return true;
+        return false;
+    }
+    private static byte[] leggi(java.nio.channels.FileChannel k, long da, int quanti) throws IOException {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(quanti); while (b.hasRemaining()) if (k.read(b, da + b.position()) < 0) throw new EOFException(); return b.array();
+    }
+    private static Uri originale(Context c, Galleria.Pezzo x) {
+        Uri u = x.uri(); return Build.VERSION.SDK_INT >= 29 && Galleria.ha(c, android.Manifest.permission.ACCESS_MEDIA_LOCATION) ? MediaStore.setRequireOriginal(u) : u;
+    }
     /** Vero se il file è sul server, con il peso giusto. */
     private static boolean uno(Context c, Dati d, Rete r, Galleria.Pezzo x, String disp, String cart, AtomicBoolean ferma, String testa) throws IOException {
-        Uri u = x.uri(); if (Build.VERSION.SDK_INT >= 29 && Galleria.ha(c, android.Manifest.permission.ACCESS_MEDIA_LOCATION)) u = MediaStore.setRequireOriginal(u);
+        Uri u = originale(c, x);
         AssetFileDescriptor a; try { a = c.getContentResolver().openAssetFileDescriptor(u, "r"); } catch (IOException | RuntimeException e) { return false; }
         if (a == null) return false;
         try (a) {

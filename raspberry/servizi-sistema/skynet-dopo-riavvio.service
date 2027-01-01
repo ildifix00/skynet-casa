@@ -1,0 +1,10 @@
+[Unit]
+Description=Skynet: dopo un aggiornamento controlla che sia ripartito tutto
+ConditionPathExists=/var/lib/skynet-aggiorna/prima
+Wants=network-online.target
+After=network-online.target docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/skynet-aggiorna controlla
+[Install]
+WantedBy=multi-user.target

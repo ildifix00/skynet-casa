@@ -1,0 +1,9 @@
+[Unit]
+Description=Skynet iniziativa: osserva la casa, decide e tiene il diario
+[Service]
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/skynet-chiosco/iniziativa/iniziativa.py
+Restart=always
+RestartSec=20
+[Install]
+WantedBy=default.target

@@ -1,0 +1,8 @@
+{"piani": {
+  "mansarda": ["camera", "corridoio", "salottino ufficio"],
+  "piano terra": ["salone", "cucina", "bagno"],
+  "seminterrato": ["lavanderia", "cantina"]},
+ "passaggi": [["corridoio", "camera"], ["corridoio", "salottino ufficio"], ["salone", "corridoio"], ["salone", "cucina"], ["cucina", "bagno"], ["salone", "cantina"], ["cantina", "lavanderia"]],
+ "pulsanti": {"event.salone_pulsante_button": "salone", "event.corridoio_pulsante_button": "corridoio"},
+ "voce": {"assist_satellite.scainet_chiosco_assist_satellite": "corridoio"},
+ "interruttori": {"switch.camera": "camera", "switch.salottino_ufficio": "salottino ufficio"}}

@@ -1,0 +1,8 @@
+[Unit]
+Description=Skynet: aggiornamento del Raspberry
+Wants=network-online.target
+After=network-online.target skynet-backup.service
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/local/sbin/skynet-aggiorna

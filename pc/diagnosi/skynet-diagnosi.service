@@ -1,0 +1,9 @@
+[Unit]
+Description=Skynet diagnosi: controlla Raspberry e PC quando glielo si chiede
+[Service]
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/skynet-chiosco/diagnosi/diagnosi.py
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=default.target

@@ -29,8 +29,8 @@ async def main():
                     if await js("typeof INVITO=='string'||typeof globo=='object'"):break
                     await asyncio.sleep(.5)
                 await js("chiudiFoto()");await asyncio.sleep(1.5)
-                if await js("inPausa()"):print("ANIMAZIONE IN PAUSA: misura non valida")
-                print("pagina",await js("JSON.stringify({w:innerWidth,h:innerHeight,dpr:devicePixelRatio,pausa:inPausa(),globo:document.getElementById('globo').clientWidth,motore:document.getElementById('globo').dataset.motore||'2d'})"))
+                if await js("globoFermo()"):print("ANIMAZIONE IN PAUSA: misura non valida")
+                print("pagina",await js("JSON.stringify({w:innerWidth,h:innerHeight,dpr:devicePixelRatio,pausa:globoFermo(),fili:globo.fili})"))
                 async def prova(nome,ms,prima=""):
                     # fotogrammi della pagina e fotogrammi davvero persi secondo Chromium
                     ev=[];await cdp("Tracing.start",categories="-*,disabled-by-default-devtools.timeline.frame,devtools.timeline.frame",transferMode="ReportEvents")

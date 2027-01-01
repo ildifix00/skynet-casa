@@ -61,6 +61,36 @@ class Rete {
         try { int n = c.getResponseCode(); if (n == 404) return -1; rifiuto(n); if (n != 200) throw new Errore("PhotoPrism risponde " + n);
             long l = c.getContentLengthLong(); if (l < 0) throw new Errore("PhotoPrism non dice quanto pesa il file"); return l; } finally { c.disconnect(); }
     }
+    static class Voce { String nome; boolean cartella; long peso = -1; }
+    /** Contenuto di una cartella del server; vuoto se la cartella non c'è. */
+    java.util.List<Voce> elenco(String... p) throws IOException {
+        // HttpURLConnection non conosce PROPFIND: richiesta scritta a mano. HTTP/1.0 evita la risposta a pezzi.
+        URL u = new URL(base); String qui = via(p); java.util.List<Voce> l = new java.util.ArrayList<>();
+        try (Socket s = new Socket(Proxy.NO_PROXY)) {
+            s.connect(new InetSocketAddress(u.getHost(), u.getPort() < 0 ? 80 : u.getPort()), tramiteVpn ? 10000 : 5000); s.setSoTimeout(60000);
+            s.getOutputStream().write(("PROPFIND " + qui + "/ HTTP/1.0\r\nHost: " + u.getAuthority() + "\r\nAuthorization: " + chiave + "\r\nDepth: 1\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            InputStream i = new BufferedInputStream(s.getInputStream(), 65536); String r = riga(i); if (r.length() < 12) throw new Errore("PhotoPrism non risponde");
+            int n = Integer.parseInt(r.substring(9, 12)); if (n == 404) return l; rifiuto(n); if (n != 207) throw new Errore("PhotoPrism non dà l'elenco dei file (" + n + ")");
+            while (!riga(i).isEmpty()) { }
+            org.xmlpull.v1.XmlPullParser x = android.util.Xml.newPullParser(); x.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, true); x.setInput(i, "UTF-8");
+            Voce v = null;
+            for (int e = x.next(); e != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; e = x.next()) {
+                if (e == org.xmlpull.v1.XmlPullParser.START_TAG) switch (x.getName()) {
+                    case "response": v = new Voce(); break;
+                    case "href": if (v != null) { String h = x.nextText().replaceAll("/+$", ""); v.nome = Uri.decode(h).equals(Uri.decode(qui)) ? null : Uri.decode(h.substring(h.lastIndexOf('/') + 1)); } break;
+                    case "collection": if (v != null) v.cartella = true; break;
+                    case "getcontentlength": if (v != null) { String t = x.nextText().trim(); if (!t.isEmpty()) v.peso = Long.parseLong(t); } break;
+                } else if (e == org.xmlpull.v1.XmlPullParser.END_TAG && x.getName().equals("response")) { if (v != null && v.nome != null) l.add(v); v = null; }
+            }
+        } catch (org.xmlpull.v1.XmlPullParserException | NumberFormatException e) { throw new Errore("Elenco dei file incompleto: riprovo più tardi"); }
+        return l;
+    }
+    private static String riga(InputStream i) throws IOException { StringBuilder s = new StringBuilder(); int b; while ((b = i.read()) >= 0 && b != '\n') if (b != '\r') s.append((char) b); return s.toString(); }
+    /** Una parte di un file del server, null se non si riesce ad averla. */
+    byte[] parte(long da, int quanti, String... p) throws IOException {
+        HttpURLConnection c = apri("GET", via(p), true); c.setRequestProperty("Accept-Encoding", "identity"); c.setRequestProperty("Range", "bytes=" + da + "-" + (da + quanti - 1));
+        try { int n = c.getResponseCode(); rifiuto(n); if (n != 206) return null; byte[] b = new byte[quanti]; try (InputStream i = c.getInputStream()) { new DataInputStream(i).readFully(b); } return b; } catch (EOFException e) { return null; } finally { c.disconnect(); }
+    }
     void cartella(String... p) throws IOException {
         // HttpURLConnection non conosce MKCOL: richiesta scritta a mano.
         URL u = new URL(base);

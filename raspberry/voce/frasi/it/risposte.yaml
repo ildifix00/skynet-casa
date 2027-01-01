@@ -1,0 +1,15 @@
+# Risposte brevi al saluto di bentornato, riconosciute anche a PC spento. Non sono comandi: da sole non fanno nulla.
+# Qui serve il formato "intents": con "data" al primo livello Speech-to-Phrase le ignora senza dirlo.
+language: "it"
+intents:
+  SkynetRisposte:
+    data:
+      - sentences:
+          - "sì"
+          - "sì grazie"
+          - "sì leggile"
+          - "sì leggimele"
+          - "leggile"
+          - "leggimele"
+          - "no"
+          - "no grazie"

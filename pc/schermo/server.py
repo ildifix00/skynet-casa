@@ -1,6 +1,6 @@
 """Schermo di Skynet: serve la grafica Mark II, parla con Home Assistant e accende/spegne lo schermo. Solo su 127.0.0.1."""
 import asyncio, contextvars, hmac, ipaddress, json, os, pathlib, re, shutil, socket, time
-import aspetto, psutil
+import aspetto, casse, dialogo, psutil, strada, umore
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 D = pathlib.Path(__file__).parent
 HA, LOCALE = os.environ.get("SKYNET_HA", "http://127.0.0.1:8123"), os.environ.get("SKYNET_LOCALE") == "1"   # LOCALE = finestra sul PC, senza gestione dello schermo
@@ -51,15 +51,28 @@ async def segnale(on):
         p = await asyncio.create_subprocess_exec("wlopm", "--on" if on else "--off", "*", stderr=asyncio.subprocess.PIPE)
         _, e = await asyncio.wait_for(p.communicate(), 5)
         if p.returncode: print("wlopm:", e.decode()[:200], flush=True)
-        else: S["segnale"] = on
+        else:
+            if S.get("segnale") is not on: S["segnale_da"] = time.monotonic()
+            S["segnale"] = on
     except Exception as e: print("schermo:", type(e).__name__, e, flush=True)
+def tieni_segnale():
+    """Di giorno con qualcuno in casa il riposo è solo nero: il monitor resta pronto e immagine e voce partono subito. Di notte (23-7) o senza nessuno si spegne davvero."""
+    persone = [v["state"] for k, v in S["stati"].items() if k.startswith("person.")]
+    return 7 <= time.localtime().tm_hour < 23 and (not persone or "home" in persone)
 async def schermo(on):
     """Riposo: la pagina sfuma in nero, poi si toglie il segnale HDMI e il monitor si spegne. Chi fa parlare Skynet senza che nessuno la chiami deve prima accendere lo schermo (POST /sveglia) e aspettare circa 3 secondi, altrimenti si perde l'inizio."""
     if LOCALE: return
     if S["acceso"] != on: S["acceso"], S["cambio"] = on, time.monotonic()
     if on:
         if S.get("segnale") is not True: await segnale(True)
-    elif S.get("segnale") is not False and time.monotonic() - S["cambio"] > 4.5 and not suona(): await segnale(False)
+    elif S.get("segnale") is not False and time.monotonic() - S["cambio"] > 4.5:
+        if tieni_segnale():
+            if S.get("segnale") is not True: await segnale(True)      # si torna a casa o arriva mattina: pronto, ma nero
+        elif not suona(): await segnale(False)
+async def cura_casse(app):
+    """Solo sul Raspberry: se manca l'uscita audio la rimette, mai mentre Skynet ascolta o parla."""
+    if LOCALE: return
+    await casse.controlla(lambda: time.monotonic() - S["segnale_da"] if S.get("segnale") is True else None, lambda: S["sat"] == "riposo" and not S.get("dialogo") and not suona())
 async def controlla_pagina():
     """Se la pagina del chiosco non chiede dati da troppo tempo è bloccata: chiude Chromium, che avvia.sh riapre."""
     if time.monotonic() - max(S["chiosco"], S.get("riaperto", 0)) < PAGINA_FERMA: return
@@ -89,6 +102,8 @@ async def ascolta(app):
                 if not LOCALE: await w.send_json({"id": 6, "type": "subscribe_events", "event_type": "skynet_interfaccia"})
                 await w.send_json({"id": 7, "type": "config/entity_registry/list"}); await w.send_json({"id": 8, "type": "subscribe_events", "event_type": "entity_registry_updated"})
                 await w.send_json({"id": 9, "type": "subscribe_events", "event_type": "skynet_foto_mostra"})
+                if not LOCALE: await w.send_json({"id": 10, "type": "subscribe_events", "event_type": "skynet_strada"})
+                if not LOCALE: await w.send_json({"id": 11, "type": "subscribe_events", "event_type": "skynet_umore"})
                 n_id = 100
                 async for m in w:
                     if m.type != WSMsgType.TEXT: break
@@ -111,12 +126,20 @@ async def ascolta(app):
                         if j["success"]: S["ptz"] = movimenti(j["result"]); S["flussi"] = {x["entity_id"]: f'{x["platform"]}_{x["unique_id"]}' for x in j["result"] if x["entity_id"].startswith("camera.") and x.get("unique_id")}; S["ezviz"] = ezviz(j["result"])
                     elif j["type"] == "event" and j["id"] == 9:
                         e = j["event"]["data"]; S["mostra"] = {"n": time.time(), "azione": str(e.get("azione", "")), "id": str(e.get("id", "")), "nome": str(e.get("nome", ""))}; await tocca()
+                    elif j["type"] == "event" and j["id"] == 11:      # dal PC: carezze, lodi, insulti
+                        e = j["event"]["data"]
+                        if S.get("umore"): segna_umore(str(e.get("evento", "")), str(e.get("tocco", "")))
+                    elif j["type"] == "event" and j["id"] == 10: asyncio.create_task(rispondi_strada(app, j["event"]["data"]))
                     elif j["type"] == "event":
                         d = j["event"]["data"]
+                        if d["entity_id"] == "device_tracker.@@TELEFONO@@" and (d.get("old_state") or {}).get("state") == "not_home" and (d["new_state"] or {}).get("state") == "home" and S.get("umore"): S["umore"].evento("rientro", time.time())
                         if d["new_state"]: S["stati"][d["entity_id"]] = d["new_state"]
                         else: S["stati"].pop(d["entity_id"], None)
                         n = stato_sat()
-                        if n != S["sat"]: S["sat"] = n; await tocca()
+                        if n != S["sat"]:
+                            S["sat"] = n; segui_dialogo(app, n); avvisa()
+                            if n == "ascolto" and not LOCALE: asyncio.create_task(scalda_voce())
+                            await tocca()
                     elif j.get("id") == 2: S["stati"] = {x["entity_id"]: x for x in j["result"]}; S["ha"] = True
                     elif j.get("id") == 3 and j["success"]: S["esposti"] = {k for k, v in j["result"]["exposed_entities"].items() if v.get("conversation")}
         except Exception as e: print("home assistant:", type(e).__name__, e, flush=True)
@@ -124,18 +147,23 @@ async def ascolta(app):
 async def servizio(app, percorso, dati, to=15):
     async with app["s"].post(HA + percorso, headers=H, json=dati, timeout=ClientTimeout(total=to)) as r:
         r.raise_for_status(); return await r.json()
-async def porta(n, attesa=.6):
-    """Dice se un servizio del PC risponde adesso."""
-    try: _, w = await asyncio.wait_for(asyncio.open_connection("@@IP_PC@@", n), attesa); w.close(); return True
+async def porta(n, attesa=.6, dove="@@IP_PC@@"):
+    """Dice se un servizio del PC (o di un altro indirizzo) risponde adesso."""
+    try: _, w = await asyncio.wait_for(asyncio.open_connection(dove, n), attesa); w.close(); return True
     except Exception: return False
 def riavvia_udito():
     """Sul PC: se Whisper è fermo lo riavvia, al massimo una volta ogni 3 minuti."""
     if S["udito"] or time.monotonic() - S.get("riavvio", -999) < 180: return
     S["riavvio"] = time.monotonic(); print("whisper fermo: lo riavvio", flush=True)
     import subprocess; subprocess.Popen(["wscript.exe", str(D.parent / "avvia-whisper.vbs")])
+async def groq_pronto(app):
+    """Dice se il ponte verso Groq (nuvola.py) ha la chiave e richieste gratuite rimaste."""
+    try:
+        async with app["s"].get("http://127.0.0.1:11435/salute", timeout=ClientTimeout(total=2)) as r: return (await r.json())["pronto"]
+    except Exception: return False
 async def scegli_assistente(app):
-    """L'assistente predefinito di Home Assistant segue il PC: Skynet PC se è acceso e completo, altrimenti Scainet."""
-    voluto = "Skynet PC" if S["pc"] and S["udito"] else "Scainet"
+    """L'assistente predefinito di Home Assistant segue il PC: Skynet PC se è acceso e completo, altrimenti Skynet Groq, altrimenti Scainet (Gemini)."""
+    voluto = "Skynet PC" if S["pc"] and S["udito"] else "Skynet Groq" if await groq_pronto(app) else "Scainet"
     uguale, S["voluto"] = S.get("voluto") == voluto, voluto
     if not uguale or S.get("assistente") == voluto: return            # aspetta due letture uguali
     try:
@@ -143,7 +171,7 @@ async def scegli_assistente(app):
             await w.receive_json(); await w.send_json({"type": "auth", "access_token": TOKEN})
             if (await w.receive_json())["type"] != "auth_ok": return
             await w.send_json({"id": 1, "type": "assist_pipeline/pipeline/list"}); r = (await w.receive_json())["result"]
-            p = next(x["id"] for x in r["pipelines"] if x["name"] == voluto)
+            nomi = {x["name"]: x["id"] for x in r["pipelines"]}; p = nomi.get(voluto) or nomi["Scainet"]      # Skynet Groq esiste solo dopo installa-nuvola.js
             if r["preferred_pipeline"] != p:
                 await w.send_json({"id": 2, "type": "assist_pipeline/pipeline/set_preferred", "pipeline_id": p})
                 if not (await w.receive_json())["success"]: return
@@ -154,14 +182,17 @@ async def aggiorna(app):
     while True:
         S["pc"], S["udito"] = await asyncio.gather(porta(11434, 2), porta(10300, 2))
         if LOCALE: riavvia_udito()
-        else: await scegli_assistente(app)
+        else:
+            await scegli_assistente(app)
+            if not S["pc"]: S["caldo"] = -9999                                            # PC spento: alla riaccensione il modello va ricaricato
+            elif time.monotonic() - S.get("caldo", -9999) > 1500: asyncio.create_task(scalda(app))      # resta pronto finché il PC è acceso
         try:
             r = (await servizio(app, "/api/services/todo/get_items?return_response", {"entity_id": [LN, LP], "status": ["needs_action"]}))["service_response"]
-            S["notifiche"] = len(r[LN]["items"]); S["promemoria"] = sorted(({"testo": i["summary"], "quando": str(i.get("due", ""))} for i in r[LP]["items"]), key=lambda x: x["quando"])[:4]
+            S["notifiche"] = len(r[LN]["items"]); S["n_promemoria"] = len(r[LP]["items"]); S["promemoria"] = sorted(({"testo": i["summary"], "quando": str(i.get("due", ""))} for i in r[LP]["items"]), key=lambda x: x["quando"])[:4]
             if n % 30 == 0: S["prev"] = (await servizio(app, "/api/services/weather/get_forecasts?return_response", {"entity_id": METEO, "type": "daily"}))["service_response"][METEO]["forecast"][:4]
             n += 1
         except Exception as e: print("dati:", e, flush=True)
-        await asyncio.sleep(20)
+        await asyncio.sleep(20 if S.get("voluto") == S.get("assistente") else 4)      # PC appena spento o acceso: la seconda lettura arriva subito
 def misura_spazio():
     """Disco su cui stanno le foto, in GB; segue da solo la cartella se cambia disco."""
     d = shutil.disk_usage(CARTELLA_FOTO); f = sum(x.stat().st_size for x in CARTELLA_FOTO.rglob("*") if x.is_file())
@@ -185,12 +216,70 @@ PRESE = {"switch.camera", "switch.salottino_ufficio", "switch.sonoff_s60zbtpf", 
 def comandabili():
     return [v for k, v in S["stati"].items() if (k in S["esposti"] or k in PRESE) and not k.startswith("switch.scainet_chiosco_") and k.split(".")[0] in ("light", "switch") and v["state"] in ("on", "off")]
 nome = lambda v: v["attributes"].get("friendly_name", v["entity_id"]).strip()
+async def umori(app):
+    """Tiene l'umore: legge che tono aveva l'ultima frase (orecchio/tono, mai le parole), lo scrive per la voce (voce/umore)."""
+    if LOCALE: return
+    f, tono, voce = D / "umore-ultima", D.parent / "orecchio/tono", D.parent / "voce/umore"
+    try: ultima = float(f.read_text())
+    except (OSError, ValueError): ultima = None
+    u = S["umore"] = umore.Umore(time.time(), ultima); letto, detta, pulire = time.time(), None, False
+    while True:
+        try:
+            ora, h = time.time(), time.localtime().tm_hour
+            t = tono.stat().st_mtime if tono.exists() else 0
+            if t > letto: letto = t; u.evento(tono.read_text().strip(), ora); f.write_text(str(ora))
+            n = (S["stati"].get("sensor.skynet_iniziativa") or {}).get("attributes", {}).get("problemi", 0); u.guasti(n, ora)
+            v = u.voce(ora, h)
+            if v != detta: voce.write_text(v); pulire, detta = detta is not None or pulire, v
+            g = u.globo(ora, h)
+            if S["ha"] and (S["stati"].get("sensor.skynet_umore") or {}).get("state") != g and ora - S.get("umore_detto", 0) > 3:      # lo legge il pannello del PC
+                S["umore_detto"] = ora; await servizio(app, "/api/states/sensor.skynet_umore", {"state": g, "attributes": {"friendly_name": "Umore di Skynet", "icon": "mdi:emoticon-outline"}})
+            if pulire and S["sat"] == "riposo" and not suona() and S["ha"]: pulire = False; await servizio(app, "/api/services/tts/clear_cache", {})      # le frasi già pronte avevano il tono di prima
+        except Exception as e: print("umore:", type(e).__name__, str(e)[:100], flush=True); await asyncio.sleep(20)
+        await asyncio.sleep(.4)
+def segna_umore(evento="", tocco=""):
+    if evento in ("parla", "lode", "insulto"): S["umore"].evento(evento, time.time()); (D / "umore-ultima").write_text(str(time.time()))
+    if tocco: S["umore"].tocca(tocco, time.time())
+async def racconta_umore(app, **d):
+    """L'umore è uno solo e sta sul Raspberry: il PC gli manda solo la categoria, mai la frase."""
+    try:
+        if LOCALE: await servizio(app, "/api/events/skynet_umore", d)
+        elif S.get("umore"): segna_umore(**d)
+    except Exception as e: print("umore:", type(e).__name__, flush=True)
+def umore_ora():
+    if LOCALE: u = (S["stati"].get("sensor.skynet_umore") or {}).get("state"); return u if u in umore.UMORI else "serena"
+    return S["umore"].globo(time.time(), time.localtime().tm_hour) if S.get("umore") and not REMOTO.get() else None
+async def dimmi_umore(q): return web.json_response({"umore": umore_ora()})      # per il globo sul desktop
+async def tocco_globo(q):
+    u = str((await q.json()).get("umore", ""))
+    if not REMOTO.get() and u in umore.TOCCHI: await racconta_umore(q.app, tocco=u)
+    return web.json_response({"ok": True})
+def avvisa():
+    """Sveglia le pagine in attesa: lo stato cambia sullo schermo subito, senza aspettare il prossimo giro di /dati."""
+    S["giro"] = S.get("giro", 0) + 1; e = S.get("campana"); S["campana"] = asyncio.Event()
+    if e: e.set()
+async def attendi(q):
+    """Risponde appena cambia lo stato di Skynet, o dopo 20 secondi."""
+    if q.query.get("da", "") == str(S.get("giro", 0)):
+        e = S.setdefault("campana", asyncio.Event())
+        try: await asyncio.wait_for(e.wait(), 20)
+        except asyncio.TimeoutError: pass
+    return web.json_response({"giro": S.get("giro", 0)})
+async def scalda_voce():
+    """Mentre l'utente parla fa generare a Piper una parola che nessuno sente: dopo una pausa lunga la prima frase era lenta."""
+    if time.monotonic() - S.get("voce_calda", -999) < 120: return
+    S["voce_calda"] = time.monotonic()
+    try:
+        _, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", 10201), 2)
+        d = json.dumps({"text": "Sì."}).encode(); w.write(json.dumps({"type": "synthesize", "version": "1.5.0", "data_length": len(d)}).encode() + b"\n" + d); await w.drain()
+        await asyncio.wait_for(_.read(200), 8); w.close()
+    except Exception as e: print("scalda voce:", type(e).__name__, flush=True)
 async def dati(q):
     m, sp = S["stati"].get(METEO), S["stati"].get(SPAZIO); S["pagina"] = time.monotonic()
     if not REMOTO.get(): S["chiosco"] = S["pagina"]
-    return web.json_response({"mostra": S.get("mostra"), "rete": RETE, "spazio": {k: sp["attributes"].get(k) for k in ("liberi", "totale", "foto")} if sp else None, "aspetto": ASP["d"]["ora"], "stato": S["sat"], "segnale": S.get("segnale"), "acceso": True if REMOTO.get() else S["acceso"], "ha": S["ha"], "cervello": "SKYNET PC" if S["pc"] else "SCAINET",
+    return web.json_response({"umore": umore_ora(), "mostra": S.get("mostra"), "locale": LOCALE, "rete": RETE, "spazio": {k: sp["attributes"].get(k) for k in ("liberi", "totale", "foto")} if sp else None, "aspetto": ASP["d"]["ora"], "stato": S["sat"], "segnale": S.get("segnale"), "acceso": True if REMOTO.get() else S["acceso"], "ha": S["ha"], "cervello": "SKYNET PC" if S["pc"] else "SCAINET",
         "meteo": {"cielo": m["state"], "gradi": m["attributes"].get("temperature"), "prev": S["prev"]} if m else None,
-        "telecamere": [{"id": v["entity_id"], "nome": nome(v), "ok": v["state"] not in ("unavailable", "unknown"), "parla": v["entity_id"] in S.get("ezviz", {}), "muove": sorted(S["ptz"].get(v["entity_id"], {}))} for v in telecamere()], "promemoria": S["promemoria"], "notifiche": intero(LN), "casa": casa()})
+        "telecamere": [{"id": v["entity_id"], "nome": nome(v), "ok": v["state"] not in ("unavailable", "unknown"), "parla": v["entity_id"] in S.get("ezviz", {}), "muove": sorted(S["ptz"].get(v["entity_id"], {}))} for v in telecamere()], "promemoria": S["promemoria"], "n_promemoria": S.get("n_promemoria", 0), "notifiche": intero(LN), "casa": casa(), "tv": (S["stati"].get("media_player.tv_del_soggiorno") or {}).get("state") in ("on", "playing", "paused", "idle")})
 def regolabile(v): return v["entity_id"].startswith("light.") and any(m not in ("onoff", "unknown") for m in v["attributes"].get("supported_color_modes") or [])
 def casa():
     """Pulsanti della casa: prima le luci regolabili (i gruppi in cima); i nomi doppi sono numerati."""
@@ -248,7 +337,8 @@ async def canale_cam():
     async with FILA_SSH:
         try: return await asyncio.open_connection("127.0.0.1", PORTA_CAM)
         except OSError: pass
-        await asyncio.create_subprocess_exec("ssh", "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=20", "-i", str(pathlib.Path.home() / ".ssh/@@CHIAVE_SSH@@"), "-L", f"127.0.0.1:{PORTA_CAM}:/run/skynet-telecamera/s", "@@UTENTE_PI@@@" + HA.split("://")[1].split(":")[0],
+        await asyncio.create_subprocess_exec("ssh", "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=20", "-o", "StrictHostKeyChecking=yes",
+            "-i", str(pathlib.Path.home() / ".ssh/@@CHIAVE_SSH@@"), "-L", f"127.0.0.1:{PORTA_CAM}:/run/skynet-telecamera/s", "@@UTENTE_PI@@@" + HA.split("://")[1].split(":")[0],
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, creationflags=0x08000000)      # senza finestra
         for _ in range(30):
             await asyncio.sleep(.2)
@@ -458,37 +548,133 @@ async def avvia_misura(q): await tocca(); asyncio.create_task(misura(q.app)); re
 def intero(e):
     try: return int(float(S["stati"][e]["state"]))
     except (KeyError, ValueError): return 0
-async def accenna(app, risposta, nuove):
-    """Notifiche nuove: le nomina una volta sola, in fondo alla risposta, se il cervello non l'ha già fatto."""
-    if not nuove or not risposta or intero(LN) == 0: return risposta
+async def rispondi_strada(app, e):
+    """Richiesta di script.skynet_strada: il risultato torna a Home Assistant come evento."""
+    try:
+        async with app["s"].get(HA + "/api/config", headers=H, timeout=ClientTimeout(total=5)) as r: r.raise_for_status(); c = await r.json()
+        ok, t = True, await strada.consiglia(app["s"], (c["latitude"], c["longitude"]), str(e.get("destinazione", ""))[:150], str(e.get("partenza") or "")[:100], str(e.get("tempo")).lower() == "true")
+    except strada.Guaio as x: ok, t = False, str(x)
+    except Exception as x: print("strada:", type(x).__name__, flush=True); ok, t = False, "Non riesco a controllare la strada adesso."
+    try: await servizio(app, "/api/events/skynet_strada_risposta", {"id": e.get("id"), "ok": ok, "testo": t})
+    except Exception as x: print("strada:", type(x).__name__, flush=True)
+# ---- dopo una risposta il microfono resta aperto senza parola di attivazione; se ci sono notifiche nuove prima le propone, una volta sola ----
+SUONO = "http://127.0.0.1:8790/bip.wav"      # avvisa che il microfono si apre; quello di Home Assistant dura 2 secondi e chi risponde subito non veniva sentito
+E_SAT, ATTESA_RISPOSTA = "assist_satellite.scainet_chiosco_assist_satellite", 90
+def segui_dialogo(app, n):
+    """Solo quando l'utente ha parlato con il satellite: gli annunci (promemoria, sveglie) non passano da "elabora"."""
+    if LOCALE or S.get("dialogo"): return
+    if n == "elabora" and S.get("chiamata") is None: S["chiamata"] = intero(LN)
+    elif n == "riposo" and S.get("chiamata") is not None: asyncio.create_task(dopo_risposta(app))
+async def dopo_risposta(app):
+    await asyncio.sleep(.8)                               # se Skynet ha fatto una domanda il satellite torna subito in ascolto: non si interrompe
+    if (S["stati"].get(E_SAT) or {}).get("state") != "idle" or S.get("chiamata") is None or S.get("dialogo"): return
+    prima, S["chiamata"] = S["chiamata"], None; n = intero(LN)
+    if DA_SALUTARE.exists() and time.time() - DA_SALUTARE.stat().st_mtime > 60:      # è rientrato ma il Bluetooth non l'ha sentito: il resoconto parte dopo il primo comando
+        (DA_SALUTARE.parent / "adesso").touch(); return
+    S["dialogo"] = True
+    try:
+        if n < prima: await segna_dette(app); n = 0       # le ha appena lette o cancellate
+        if n > intero(DETTE) and not proposte_oggi(): await dialoga(app, await proponi(app))
+        elif await verificato(): await dialoga(app, None)
+        else: print("dialogo: microfono chiuso, Whisper non risponde", flush=True)
+    except Exception as e: print("dialogo: finito,", type(e).__name__, getattr(e, "status", ""), flush=True)      # anche quando nessuno risponde
+    finally: S["dialogo"], S["chiamata"], app["offerta"] = False, None, 0
+async def verificato():
+    """Microfono aperto senza domanda solo se la frase la controlla anche Whisper (PC o Groq): da solo il Raspberry scambia i rumori per comandi."""
+    return await porta(10300) or await porta(11435, dove="127.0.0.1")
+async def comando(app, testo):
+    """Vero se Home Assistant riconosce la frase come comando. Chiede soltanto: non esegue niente."""
+    try:
+        async with asyncio.timeout(3), app["s"].ws_connect(HA.replace("http", "ws") + "/api/websocket") as w:
+            await w.receive_json(); await w.send_json({"type": "auth", "access_token": TOKEN})
+            if (await w.receive_json())["type"] != "auth_ok": return False
+            await w.send_json({"id": 1, "type": "conversation/agent/homeassistant/debug", "sentences": [testo], "language": "it"}); r = await w.receive_json()
+            return bool(r.get("success") and (r["result"]["results"][0] or {}).get("match"))
+    except Exception as e: print("dialogo: controllo comando,", type(e).__name__, flush=True); return False
+def chiamata_per_nome():
+    """L'orecchio toglie "Skynet" davanti alla frase e lo segna qui: solo l'ora, mai le parole."""
+    try: return time.time() - (D.parent / "orecchio/nome").stat().st_mtime < 5
+    except OSError: return False
+async def per_lei(app, testo): return chiamata_per_nome() or dialogo.di_casa(testo) or await comando(app, testo)
+async def dialoga(app, frase):
+    """Chiede (o suona soltanto, se frase è None), ascolta e risponde finché l'utente parla; se nessuno risponde smette in silenzio."""
+    libera, scartate = False, 0                            # libera: ha fatto lei una domanda, vale qualsiasi risposta
+    for _ in range(8):
+        print("dialogo: riapro il microfono", flush=True)
+        r = await servizio(app, "/api/services/assist_satellite/ask_question?return_response", {"entity_id": E_SAT, "preannounce": False, **({"question": frase} if frase else {"question_media_id": SUONO})}, 90)
+        detto = str((r.get("service_response") or {}).get("sentence") or "").strip(); c = dialogo.capisci(detto)
+        if c == "niente" or (c == "no" and not frase): return                            # silenzio, "grazie", "basta"
+        if detto.lower().strip(" .!?") == "hey skynet": frase, libera = "Dimmi.", True; continue        # l'ha chiamata lo stesso
+        if not libera and not (frase and c) and not await per_lei(app, detto):      # TV o altre voci: riprova una volta, poi chiude
+            scartate += 1; print("dialogo: frase non per me", flush=True); frase = None
+            if scartate > 1 or not await verificato(): return
+            continue
+        await tocca(); frase, libera = await rispondi(app, detto); scartate = 0
+        if not frase: return
+        if libera: continue
+        await servizio(app, "/api/services/assist_satellite/announce", {"entity_id": E_SAT, "message": frase, "preannounce": False}, 90); frase = None
+        if c == "no" or not await verificato(): return
+async def segna_dette(app):
     try: await servizio(app, "/api/services/input_number/set_value", {"entity_id": DETTE, "value": intero(LN)})
-    except Exception as e: print("accenno:", e, flush=True)
-    if "notific" in risposta.lower(): return risposta
-    return risposta.rstrip() + (" Hai una notifica da leggere." if intero(LN) == 1 else f" Hai {intero(LN)} notifiche da leggere.")
+    except Exception as e: print("accenno:", type(e).__name__, flush=True)
+PROPOSTE, DA_SALUTARE = D / "notifiche-proposte", D.parent / "bentornato/da-salutare"      # il giorno dell'ultima proposta (la scrive anche bentornato.py); un rientro non ancora salutato
+def proposte_oggi():
+    """Le notifiche si propongono una volta al giorno in tutto. La finestra sul PC non le propone mai."""
+    try: return LOCALE or PROPOSTE.read_text().strip() == time.strftime("%Y-%m-%d")
+    except OSError: return False
+async def proponi(app): PROPOSTE.write_text(time.strftime("%Y-%m-%d")); await segna_dette(app); app["offerta"] = time.monotonic() + ATTESA_RISPOSTA; return dialogo.invito(intero(LN))
+async def risposta_notifiche(app, testo):
+    """Risposta a "le leggo o le cancello?": (frase, resta in ascolto), oppure None se la frase parla d'altro."""
+    c = dialogo.capisci(testo)
+    if c is None: return None
+    if c == "niente": return "", False
+    if c == "no": return "Va bene, le tengo da parte.", False
+    async def script(n): return (await servizio(app, f"/api/services/script/{n}?return_response", {}, 60)).get("service_response") or {}
+    try:
+        if c == "cancella": return (await script("skynet_cancella_notifiche"))["frase"], False
+        frase, altre = dialogo.lettura(await script("skynet_leggi_notifiche"))
+        if altre: app["offerta"] = time.monotonic() + ATTESA_RISPOSTA + 60; return frase, True
+        return frase + (" " + (await script("skynet_cancella_notifiche"))["frase"] if c == "entrambe" else ""), False
+    except Exception as e: print("notifiche:", type(e).__name__, flush=True); return "Non riesco a raggiungere le notifiche adesso.", False
+async def accenna(app, risposta, nuove):
+    """Notifiche nuove: le propone una volta sola, in fondo alla risposta, se la risposta non ne parla già."""
+    if not nuove or not risposta or intero(LN) == 0: return risposta
+    if proposte_oggi() and "notific" not in risposta.lower(): return risposta
+    if risposta.rstrip().endswith("?"): return risposta      # una domanda per volta: le notifiche aspettano la prossima risposta
+    if "notific" in risposta.lower(): await segna_dette(app); return risposta
+    return risposta.rstrip() + " " + await proponi(app)
 async def pc_vivo():
     """Controlla adesso se il cervello sul PC risponde, senza aspettare il giro da 20 secondi."""
     S["pc"] = await porta(11434); return S["pc"]
 async def scalda(app):
     """Carica il modello in anticipo, così la prima domanda non aspetta 20 secondi. Stesso num_ctx di Home Assistant."""
-    if time.monotonic() - S.get("caldo", -999) < 300 or not await pc_vivo(): return
-    S["caldo"] = time.monotonic()
+    if time.monotonic() - S.get("caldo", -9999) < 300 or not await pc_vivo(): return
+    S["caldo"] = t0 = time.monotonic()
     try:
-        async with app["s"].post("http://@@IP_PC@@:11434/api/generate", json={"model": "skynet", "keep_alive": 3600, "options": {"num_ctx": 16384}}, timeout=ClientTimeout(total=60)) as r: r.raise_for_status()
-    except Exception as e: S["caldo"] = -999; print("scalda:", type(e).__name__, flush=True)
+        async with app["s"].post("http://@@IP_PC@@:11434/api/generate", json={"model": "skynet", "keep_alive": 3600, "options": {"num_ctx": 16384}}, timeout=ClientTimeout(total=120)) as r: r.raise_for_status()
+        if time.monotonic() - t0 > 2: print("modello caricato in", round(time.monotonic() - t0), "s", flush=True)
+    except Exception as e: S["caldo"] = -9999; print("scalda:", type(e).__name__, flush=True)
 async def chat(q):
-    nuove = intero(LN) > intero(DETTE)
-    await tocca(); testo = str((await q.json()).get("message", ""))[:500]; vivo = asyncio.create_task(pc_vivo())
+    await tocca(); detto = str((await q.json()).get("message", ""))[:500]
+    if c := umore.tono(detto): await racconta_umore(q.app, evento=c)
+    t, ancora = await rispondi(q.app, detto); return web.json_response({"reply": t, "ascolta": ancora})
+async def rispondi(app, testo):
+    """Risposta a una frase dell'utente, e vero se Skynet ha chiesto qualcosa e deve restare in ascolto."""
+    if time.monotonic() < app["offerta"]:
+        app["offerta"] = 0
+        if r := await risposta_notifiche(app, testo): return r
+    nuove, vivo = intero(LN) > intero(DETTE), asyncio.create_task(pc_vivo())
     # prima i comandi semplici gestiti da Home Assistant, poi il cervello
     for a, attesa in (("conversation.home_assistant", 25), ("conversation.skynet_pc", 60), ("conversation.google_ai_conversation", 25)):
         if a == "conversation.skynet_pc" and not await vivo: continue
         try:
-            r = (await servizio(q.app, "/api/conversation/process", {"text": testo, "language": "it", "agent_id": a, **({"conversation_id": q.app["conv"].get(a)} if q.app["conv"].get(a) else {})}, attesa))
+            r = (await servizio(app, "/api/conversation/process", {"text": testo, "language": "it", "agent_id": a, **({"conversation_id": app["conv"].get(a)} if app["conv"].get(a) else {})}, attesa))
         except asyncio.TimeoutError:                       # potrebbe aver già agito: non ripete la richiesta con un altro cervello
-            print("chat: tempo scaduto", a, flush=True); return web.json_response({"reply": "Google non risponde in questo momento. Riprova tra poco." if "google" in a else "Ci sto mettendo troppo. Controlla se il comando è stato eseguito, poi riprova."})
+            print("chat: tempo scaduto", a, flush=True); return ("Google non risponde in questo momento. Riprova tra poco." if "google" in a else "Ci sto mettendo troppo. Controlla se il comando è stato eseguito, poi riprova."), False
         except Exception as e: print("chat:", e, flush=True); continue
-        if a != "conversation.home_assistant": q.app["conv"][a] = r.get("conversation_id")
-        if r["response"]["response_type"] != "error": await tocca(); return web.json_response({"reply": await accenna(q.app, r["response"]["speech"].get("plain", {}).get("speech", ""), nuove)})
-    return web.json_response({"reply": "In questo momento non riesco a rispondere."})
+        if a != "conversation.home_assistant": app["conv"][a] = r.get("conversation_id")
+        if r["response"]["response_type"] != "error": await tocca(); t = await accenna(app, r["response"]["speech"].get("plain", {}).get("speech", ""), nuove); return t, t.rstrip().endswith("?")
+    return "In questo momento non riesco a rispondere.", False
 async def voce(q):
     await tocca(); t = str((await q.json()).get("text", ""))[:900]
     for motore in ("tts.skynet", "tts.piper"):                # se la voce di Skynet non risponde, usa quella normale
@@ -534,20 +720,37 @@ async def commuta(q):
 async def cancella_notifiche(q):
     await tocca(); r = await servizio(q.app, "/api/services/script/skynet_cancella_notifiche?return_response", {}, 60)
     return web.json_response((r.get("service_response") or {}))
+async def volume(q):
+    """Quanto è forte la voce che esce adesso dalle casse del Raspberry, 25 volte al secondo: il globo si muove con quella. Escono solo numeri, non l'audio."""
+    if LOCALE: raise web.HTTPNotFound()
+    p = await asyncio.create_subprocess_exec("pw-record", "-P", "{ stream.capture.sink=true node.name=skynet-volume }", "--rate", "8000", "--channels", "1", "--format", "s16", "--latency", "40ms", "-", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    r = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"})
+    try:
+        await r.prepare(q); fine = time.monotonic() + 180
+        while time.monotonic() < fine:
+            a = memoryview(await asyncio.wait_for(p.stdout.readexactly(640), 5)).cast("h")
+            await r.write(b"data: %.4f\n\n" % ((sum(x * x for x in a) / len(a)) ** .5 / 32768))
+    except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError): pass
+    finally:
+        if p.returncode is None: p.kill()
+        await p.wait()
+    return r
 async def sveglia(q): await tocca(); return web.json_response({"ok": True})
 async def pagina(q):
     asyncio.create_task(scalda(q.app))
+    if not LOCALE and not REMOTO.get():                   # schermo del Raspberry: niente tastiera, quindi niente casella per scrivere
+        return web.Response(text=(D / "web/index.html").read_text(encoding="utf-8").replace('<html lang="it"', '<html class="chiosco" lang="it"', 1), content_type="text/html", headers={"Cache-Control": "no-cache"})
     if REMOTO.get():                                      # telefono in orizzontale: pagina larga 1100, rimpicciolita dal browser
         t = (D / "web/index.html").read_text(encoding="utf-8").replace('<html lang="it"', '<html class="telefono" lang="it"', 1).replace("width=device-width,initial-scale=1", "width=1100", 1)
         return web.Response(text=t, content_type="text/html", headers={"Cache-Control": "no-store"})
     return web.FileResponse(D / "web/index.html", headers={"Cache-Control": "no-store"})
 async def vita(app):
-    app["s"], app["conv"] = ClientSession(), {}
-    t = [asyncio.create_task(f(app)) for f in (ascolta, aggiorna, spegni, rete, spazio)]; yield
+    app["s"], app["conv"], app["offerta"] = ClientSession(), {}, 0
+    t = [asyncio.create_task(f(app)) for f in (ascolta, aggiorna, spegni, rete, spazio, cura_casse, umori)]; yield
     for x in t: x.cancel()
     await app["s"].close()
 app = web.Application(middlewares=[solo_locale], client_max_size=2_000_000); app.cleanup_ctx.append(vita)
-app.add_routes([web.get("/", pagina), web.get("/dati", dati), web.get("/foto.apk", app_foto), web.post("/misura", avvia_misura), web.get("/telecamera/{id}", telecamera), web.get("/dalvivo/{id}", dal_vivo), web.get("/convertito/{id}", convertito), web.get("/parla/{id}", parla_cam), web.post("/muovi", muovi), web.get("/foto/album", foto_album), web.get("/foto/album/{id}", foto_dentro), web.get("/foto/img/{h}/{misura}", foto_immagine), web.post("/foto/ordina", foto_ordina), web.post("/foto/cambia", foto_cambia), web.post("/chat", chat), web.post("/tts", voce), web.post("/ascolta", ascolta_voce), web.post("/commuta", commuta), web.post("/luce", luce), web.post("/sveglia", sveglia), web.post("/notifiche/cancella", cancella_notifiche), web.static("/", D / "web")])
+app.add_routes([web.get("/", pagina), web.get("/dati", dati), web.get("/attendi", attendi), web.post("/umore", tocco_globo), web.get("/umore", dimmi_umore), web.get("/foto.apk", app_foto), web.post("/misura", avvia_misura), web.get("/telecamera/{id}", telecamera), web.get("/dalvivo/{id}", dal_vivo), web.get("/convertito/{id}", convertito), web.get("/parla/{id}", parla_cam), web.post("/muovi", muovi), web.get("/foto/album", foto_album), web.get("/foto/album/{id}", foto_dentro), web.get("/foto/img/{h}/{misura}", foto_immagine), web.post("/foto/ordina", foto_ordina), web.post("/foto/cambia", foto_cambia), web.post("/chat", chat), web.post("/tts", voce), web.post("/ascolta", ascolta_voce), web.post("/commuta", commuta), web.post("/luce", luce), web.post("/sveglia", sveglia), web.get("/volume", volume), web.post("/notifiche/cancella", cancella_notifiche), web.static("/", D / "web")])
 def presa(ip, p):
     s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) if os.name != "nt" else None; s.bind((ip, p)); return s
 if CHIAVE_TEL: web.run_app(app, sock=[presa("127.0.0.1", 8790), presa("0.0.0.0", PORTA_TEL)], print=None)

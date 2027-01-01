@@ -13,6 +13,3 @@ emulated_hue:
 host_ip: IP_DEL_RASPBERRY
 listen_port: 80
 
-http:
-  ip_ban_enabled: true
-  login_attempts_threshold: 10

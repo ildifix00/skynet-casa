@@ -1,0 +1,9 @@
+[Unit]
+Description=Skynet a PC spento: domande e voce a Groq, Gemini di riserva
+[Service]
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/skynet-chiosco/nuvola/nuvola.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target

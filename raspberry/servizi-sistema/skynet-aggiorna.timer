@@ -1,0 +1,8 @@
+[Unit]
+Description=Skynet: aggiornamento del Raspberry, domenica alle 5:45
+[Timer]
+OnCalendar=Sun *-*-* 05:45:00
+# se a quell'ora era spento salta: altrimenti si riavvierebbe mentre lo si usa
+Persistent=false
+[Install]
+WantedBy=timers.target
